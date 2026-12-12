@@ -1,12 +1,13 @@
 import {
   Controller, Get, HttpCode, Inject, Injectable, Logger, Post, Req, Res,
-  ServiceUnavailableException,
+  ServiceUnavailableException, UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import * as oidc from "openid-client";
 import { production, webOrigin } from "./config.js";
 import { Database } from "./database.js";
-import { digest, opaqueToken, privateCookie, readCookie, requireSameOrigin, Sessions } from "./sessions.js";
+import { limitRoute } from "./rate-limit.js";
+import { digest, opaqueToken, privateCookie, readCookie, SessionGuard, Sessions } from "./sessions.js";
 
 const attemptCookie = production ? "__Host-supportflow_oidc" : "supportflow_oidc";
 const callbackUrl = new URL("/api/v1/auth/callback", webOrigin);
@@ -48,6 +49,7 @@ export class AuthController {
 
   @Get("login")
   async login(@Req() request: Request, @Res() response: Response) {
+    limitRoute("sign-in:" + request.socket.remoteAddress, 120);
     const client = await this.identity.getClient();
     const token = opaqueToken();
     const verifier = oidc.randomPKCECodeVerifier();
@@ -115,6 +117,7 @@ export class AuthController {
   }
 
   @Get("me")
+  @UseGuards(SessionGuard)
   async me(@Req() request: Request) {
     return (await this.sessions.require(request)).user;
   }
@@ -122,7 +125,6 @@ export class AuthController {
   @Post("logout")
   @HttpCode(204)
   async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
-    requireSameOrigin(request);
     await this.sessions.revoke(request, response);
   }
 }

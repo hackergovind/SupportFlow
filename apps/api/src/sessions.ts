@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { ForbiddenException, Inject, Injectable, UnauthorizedException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Inject, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from "@nestjs/common";
 import { parse } from "cookie";
 import type { Request, Response } from "express";
 import { production, webOrigin } from "./config.js";
@@ -33,6 +33,7 @@ export function requireSameOrigin(request: Request) {
 
 @Injectable()
 export class Sessions {
+  private readonly checked = new WeakMap<Request, ReturnType<Sessions["lookup"]>>();
   constructor(@Inject(Database) private readonly db: Database) {}
 
   async issue(request: Request, response: Response, userId: string) {
@@ -47,7 +48,16 @@ export class Sessions {
     response.cookie(sessionCookie, token, { ...privateCookie, expires: expiresAt });
   }
 
-  async require(request: Request) {
+  require(request: Request) {
+    let session = this.checked.get(request);
+    if (!session) {
+      session = this.lookup(request);
+      this.checked.set(request, session);
+    }
+    return session;
+  }
+
+  private async lookup(request: Request) {
     const token = readCookie(request, sessionCookie);
     if (!token) throw new UnauthorizedException();
     const session = await this.db.session.findUnique({
@@ -60,6 +70,10 @@ export class Sessions {
       },
     });
     if (!session) throw new UnauthorizedException();
+    const expectedWorkspace = request.get("x-supportflow-workspace");
+    if (expectedWorkspace && expectedWorkspace !== session.activeWorkspaceId) {
+      throw new ConflictException("The active Workspace changed in another tab. Reload before continuing.");
+    }
     return session;
   }
 
@@ -67,5 +81,24 @@ export class Sessions {
     const token = readCookie(request, sessionCookie);
     if (token) await this.db.session.deleteMany({ where: { id: digest(token) } });
     response.clearCookie(sessionCookie, privateCookie);
+  }
+}
+
+@Injectable()
+export class SessionGuard implements CanActivate {
+  constructor(@Inject(Sessions) private readonly sessions: Sessions) {}
+
+  async canActivate(context: ExecutionContext) {
+    await this.sessions.require(context.switchToHttp().getRequest<Request>());
+    return true;
+  }
+}
+
+@Injectable()
+export class MutationOriginGuard implements CanActivate {
+  canActivate(context: ExecutionContext) {
+    const request = context.switchToHttp().getRequest<Request>();
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) requireSameOrigin(request);
+    return true;
   }
 }

@@ -214,6 +214,7 @@ model Analysis {
   ticketId      String         @db.Uuid
   status        AnalysisStatus @default(PENDING)
   model         String?
+  provider      String?
   promptVersion String
   result        Json?
   failure       String?

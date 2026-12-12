@@ -72,17 +72,21 @@ test("a User without Membership cannot open another Workspace", async ({ page, b
   }
 });
 
-test("a verified invitee joins as Agent and a revoked Membership loses access", async ({ page, browser, request }) => {
-  await signIn(page, "Avery");
-  const name = await createWorkspace(page, "Invitation");
+async function inviteMorgan(page, request) {
   const email = "morgan@supportflow.example";
   await page.getByLabel("Invite an Agent by email").fill(email);
   await page.getByRole("button", { name: "Send invitation" }).click();
   await expect(page.getByText("Invitation email sent.")).toBeVisible();
   const mailbox = await request.get("http://127.0.0.1:4402/mailbox?to=" + email);
   const { text } = await mailbox.json();
-  const link = text.match(/http:\/\/127\.0\.0\.1:3301\/#invitation=[\w-]+/)[0];
+  return text.match(/http:\/\/127\.0\.0\.1:3301\/#invitation=[\w-]+/)[0];
+}
 
+test("a verified invitee joins as Agent and a revoked Membership loses access", async ({ page, browser, request }) => {
+  await signIn(page, "Avery");
+  const name = await createWorkspace(page, "Invitation");
+  const link = await inviteMorgan(page, request);
+  const email = "morgan@supportflow.example";
   const invitee = await browser.newContext({ baseURL: origin });
   try {
     const inviteePage = await invitee.newPage();
@@ -100,6 +104,32 @@ test("a verified invitee joins as Agent and a revoked Membership loses access", 
     expect((await inviteePage.request.get("/api/v1/workspaces/current")).status()).toBe(403);
   } finally {
     await invitee.close();
+  }
+});
+
+test("ownership can only pass from the Owner to an existing member", async ({ page, browser, request }) => {
+  await signIn(page, "Avery");
+  const name = await createWorkspace(page, "Ownership");
+  const link = await inviteMorgan(page, request);
+  const memberContext = await browser.newContext({ baseURL: origin });
+  try {
+    const memberPage = await memberContext.newPage();
+    await signIn(memberPage, "Morgan", link);
+    await memberPage.getByRole("button", { name: "Accept invitation" }).click();
+    await expect(memberPage.getByRole("heading", { name, exact: true })).toBeVisible();
+    const { id } = await (await memberPage.request.get("/api/v1/auth/me")).json();
+    expect((await memberPage.request.post("/api/v1/team/ownership", { ...options, data: { userId: id } })).status()).toBe(403);
+    await page.reload();
+    const member = page.getByRole("listitem").filter({ hasText: "morgan@supportflow.example" });
+    await member.getByRole("button", { name: "Transfer ownership" }).click();
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Current Workspace" }).getByText("Admin", { exact: true })).toBeVisible();
+    await memberPage.reload();
+    await expect(memberPage.getByRole("region", { name: "Current Workspace" }).getByText("Owner", { exact: true })).toBeVisible();
+    const audit = await (await memberPage.request.get("/api/v1/audit")).json();
+    expect(audit).toEqual(expect.arrayContaining([expect.objectContaining({ action: "OWNERSHIP_TRANSFERRED", recordId: id })]));
+  } finally {
+    await memberContext.close();
   }
 });
 

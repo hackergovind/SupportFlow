@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { jsonRequest, requestApi } from "./api-client";
+import { jsonRequest, useWorkspaceApi } from "./api-client";
 import { TicketAiPanel } from "./ticket-ai-panel";
 import {
-  actions, categories, nextStatuses, priorities, ticketStatuses,
+  actions, categories, priorities, ticketStatuses,
   type Activity, type Assignee, type Customer, type Notification, type Ticket, type TicketRow,
 } from "./ticket-types";
 
@@ -36,6 +36,7 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
   open: (id: string) => Promise<void>;
   reload: () => Promise<void>;
 }) {
+  const requestApi = useWorkspaceApi();
   const [editing, setEditing] = useState(false);
   const [visibility, setVisibility] = useState<"REPLY" | "INTERNAL_NOTE">("REPLY");
   const [similar, setSimilar] = useState<{ id: string; subject: string }[]>([]);
@@ -44,7 +45,7 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
     const controller = new AbortController();
     requestApi<typeof similar>("/tickets/" + ticket.id + "/similar", { signal: controller.signal }).then(setSimilar).catch(() => {});
     return () => controller.abort();
-  }, [ticket.id, ticket.subject, ticket.description]);
+  }, [requestApi, ticket.id, ticket.subject, ticket.description]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -68,7 +69,7 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
       <p className="preserve-lines">{ticket.description}</p>
       <p className="muted">{categories[ticket.category]} · {priorities[ticket.priority]} priority</p>
       <div className="action-row">
-        {nextStatuses[ticket.status].map(status => (
+        {ticket.nextStatuses.map(status => (
           <button className="secondary" key={status} disabled={busy} onClick={() => void change("/status", "POST", { status })}>
             {status === "OPEN" ? "Reopen" : ticketStatuses[status]}
           </button>
@@ -123,8 +124,10 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
   );
 }
 
-export function TicketDesk() {
+export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
+  const requestApi = useWorkspaceApi();
   const [tickets, setTickets] = useState<TicketRow[]>([]);
+  const [nextPage, setNextPage] = useState<string | null>(null);
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
@@ -138,12 +141,13 @@ export function TicketDesk() {
   async function refresh(search: string, signal?: AbortSignal) {
     const params = { signal };
     const [rows, contacts, staff, alerts] = await Promise.all([
-      requestApi<TicketRow[]>("/tickets" + search, params),
+      requestApi<{ items: TicketRow[]; next: string | null }>("/tickets" + search, params),
       requestApi<Customer[]>("/workspace-data/customers", params),
       requestApi<Assignee[]>("/workspace-data/assignees", params),
       requestApi<Notification[]>("/workspace-data/notifications", params),
     ]);
-    setTickets(rows);
+    setTickets(rows.items);
+    setNextPage(rows.next);
     setCustomers(contacts);
     setAssignees(staff);
     setNotifications(alerts);
@@ -156,6 +160,15 @@ export function TicketDesk() {
     });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController();
+    requestApi<Ticket>("/tickets/" + selectedId, { signal: controller.signal }).then(setTicket).catch(failure => {
+      if (!controller.signal.aborted) setError(failure.message);
+    });
+    return () => controller.abort();
+  }, [requestApi, selectedId]);
 
   async function perform(operation: () => Promise<void>, outcome = "") {
     setBusy(true);
@@ -204,6 +217,18 @@ export function TicketDesk() {
     const search = "?" + filters.toString();
     setQuery(search);
     void perform(() => refresh(search));
+  }
+
+  function moreTickets() {
+    const search = new URLSearchParams(query);
+    if (!nextPage) return;
+    search.set("after", nextPage);
+    void perform(async () => {
+      const page = await requestApi<{ items: TicketRow[]; next: string | null }>("/tickets?" + search.toString());
+      const seen = new Set(tickets.map(row => row.id));
+      setTickets([...tickets, ...page.items.filter(item => !seen.has(item.id))]);
+      setNextPage(page.next);
+    });
   }
 
   return (
@@ -259,6 +284,7 @@ export function TicketDesk() {
         ))}
       </ul>
       {!tickets.length && <p className="muted">No matching Tickets.</p>}
+      {nextPage && <button className="secondary" disabled={busy} onClick={moreTickets}>Load more Tickets</button>}
       {ticket && (
         <TicketEditor key={ticket.id} ticket={ticket} assignees={assignees} busy={busy}
           open={open}

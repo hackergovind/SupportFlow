@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { jsonRequest, requestApi } from "./api-client";
+import { jsonRequest, useWorkspaceApi } from "./api-client";
 import { categories, priorities } from "./ticket-types";
 
 type Draft = { id: string; body: string };
@@ -9,10 +9,12 @@ type Analysis = {
   latest: { status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED"; failure: string | null } | null;
   latestSuccess: { result: { category: keyof typeof categories; priority: keyof typeof priorities; sentiment: string; summary: string } } | null;
   draft: Draft | null;
+  attempts: { id: string; status: string; provider: string | null; model: string | null; promptVersion: string; createdAt: string; failure: string | null }[];
   canRetry: boolean;
 };
 
 export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpdate: () => Promise<void> }) {
+  const requestApi = useWorkspaceApi();
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -29,7 +31,7 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load Ticket analysis.");
     });
     return () => controller.abort();
-  }, [path]);
+  }, [path, requestApi]);
 
   useEffect(() => {
     if (analysis?.latest?.status !== "RUNNING" && analysis?.latest?.status !== "PENDING") return;
@@ -40,7 +42,7 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
       });
     }, 1000);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [analysis, path]);
+  }, [analysis, path, requestApi]);
 
   async function act(operation: () => Promise<void>, outcome = "") {
     setBusy(true);
@@ -92,7 +94,18 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
         <button className="secondary" disabled={busy} onClick={() => void act(async () => {
           await requestApi(path + "/analysis/retry", { method: "POST" });
           setAnalysis(await requestApi<Analysis>(path + "/analysis"));
-        })}>Retry analysis</button>
+        })}>{analysis.latest?.status === "FAILED" ? "Retry analysis" : "Rerun analysis"}</button>
+      )}
+      {!!analysis?.attempts.length && (
+        <details className="collapsible">
+          <summary>Analysis attempts</summary>
+          <ul className="record-list">{analysis.attempts.map(attempt => (
+            <li key={attempt.id}><span>{attempt.status.toLowerCase()}
+              <small>{[attempt.provider, attempt.model, attempt.promptVersion, new Date(attempt.createdAt).toLocaleString()].filter(Boolean).join(" · ")}</small>
+              {attempt.failure && <small>{attempt.failure}</small>}
+            </span></li>
+          ))}</ul>
+        </details>
       )}
       <h4>AI reply draft</h4>
       {draft ? (

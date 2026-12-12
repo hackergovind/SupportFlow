@@ -10,13 +10,6 @@ export const categories = {
   DELIVERY: "Delivery", GENERAL: "General", OTHER: "Other",
 } as const;
 export const priorities = { LOW: "Low", MEDIUM: "Medium", HIGH: "High", URGENT: "Urgent" } as const;
-export const nextStatuses: Record<keyof typeof ticketStatuses, (keyof typeof ticketStatuses)[]> = {
-  OPEN: ["IN_PROGRESS", "WAITING_ON_CUSTOMER"],
-  IN_PROGRESS: ["WAITING_ON_CUSTOMER", "RESOLVED"],
-  WAITING_ON_CUSTOMER: ["IN_PROGRESS", "RESOLVED"],
-  RESOLVED: ["CLOSED", "OPEN"],
-  CLOSED: ["OPEN"],
-};
 export const actions: Record<string, string> = {
   INVITATION_ACCEPTED: "Invitation accepted",
   ROLE_CHANGED: "Role changed",
@@ -43,5 +36,6 @@ export type Ticket = TicketRow & {
   description: string;
   messages: { id: string; body: string; authorName: string; visibility: "REPLY" | "INTERNAL_NOTE"; createdAt: string }[];
   activity: Activity[];
+  nextStatuses: (keyof typeof ticketStatuses)[];
 };
 export type Notification = { id: string; ticketId: string; ticketName: string };

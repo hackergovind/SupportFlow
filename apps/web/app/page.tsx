@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { api, roles, type Workspace } from "./api-client";
+import { api, roles, WorkspaceScope, type Workspace } from "./api-client";
 import { TeamPanel } from "./team-panel";
 import { TicketDesk } from "./ticket-desk";
 import { InsightsPanel } from "./insights-panel";
 
 type User = { id: string; displayName: string };
+type View = "Overview" | "Tickets" | "Team" | "Audit history";
 type Screen =
   | { type: "loading" }
   | { type: "signed-out" }
@@ -38,6 +39,10 @@ export default function WorkspacePage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [invitation, setInvitation] = useState("");
+  const [view, setView] = useState<View>("Overview");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selectedTicket, setSelectedTicket] = useState("");
+  const demo = process.env.NEXT_PUBLIC_SUPPORTFLOW_DEMO === "1";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,7 +93,11 @@ export default function WorkspacePage() {
       setError("Enter a Workspace name.");
       return;
     }
-    if (await change("/workspaces", "Could not create the Workspace. Please try again.", { name: trimmed })) setName("");
+    if (await change("/workspaces", "Could not create the Workspace. Please try again.", { name: trimmed })) {
+      setName("");
+      setCreateOpen(false);
+      openView("Overview");
+    }
   }
 
   function clearInvitation() {
@@ -100,23 +109,117 @@ export default function WorkspacePage() {
     if (await change("/team/invitations/accept", "Could not accept this invitation. Check that you signed in with the email address that was invited.", { token: invitation })) clearInvitation();
   }
 
+  function openView(next: View, ticketId = "") {
+    setView(next);
+    setSelectedTicket(ticketId);
+  }
+
+  async function selectWorkspace(id: string) {
+    if (await change("/workspaces/current", "Could not open that Workspace.", { id })) openView("Overview");
+  }
+
+  const workspaceForm = (
+    <section className="panel" aria-labelledby="create-heading">
+      <h2 id="create-heading">Create a Workspace</h2>
+      <form onSubmit={createWorkspace}>
+        <label htmlFor="workspace-name">Workspace name</label>
+        <div className="form-row">
+          <input id="workspace-name" value={name} onChange={event => setName(event.target.value)}
+            maxLength={80} required disabled={busy} />
+          <button className="primary" type="submit" disabled={busy}>Create Workspace</button>
+        </div>
+      </form>
+    </section>
+  );
+
+  if (screen.type === "signed-in") {
+    const views: View[] = ["Overview", "Tickets"];
+    if (screen.active?.role !== "AGENT") views.push("Team");
+    if (screen.active?.role === "OWNER") views.push("Audit history");
+    const currentView = views.includes(view) ? view : "Overview";
+    return (
+      <div className="app-shell">
+        <aside className="app-sidebar" aria-label="SupportFlow navigation">
+          <a className="brand" href="/" aria-label="SupportFlow home"><span className="brand-mark">SF</span><span>SupportFlow</span></a>
+          <div className="workspace-picker">
+            <h2 id="workspaces-heading">Workspaces</h2>
+            {screen.workspaces.length > 0 && (
+              <ul className="workspace-list">
+                {screen.workspaces.map(workspace => (
+                  <li key={workspace.id}>
+                    <button aria-current={workspace.id === screen.active?.id ? "true" : undefined}
+                      disabled={busy || workspace.id === screen.active?.id} onClick={() => void selectWorkspace(workspace.id)}>
+                      <span>{workspace.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button className="sidebar-create" disabled={busy} onClick={() => setCreateOpen(value => !value)}>Add Workspace</button>
+          </div>
+          {screen.active && (
+            <nav className="sidebar-nav" aria-label="Workspace sections">
+              {views.map(item => (
+                <button key={item} aria-current={currentView === item ? "page" : undefined} onClick={() => openView(item)}>{item}</button>
+              ))}
+            </nav>
+          )}
+          <div className="sidebar-account">
+            <span className="account-initial" aria-hidden="true">{screen.user.displayName.slice(0, 1).toUpperCase()}</span>
+            <div><span>Signed in as {screen.user.displayName}</span><button disabled={busy} onClick={() => void change("/auth/logout", "Could not sign out.")}>Sign out</button></div>
+          </div>
+        </aside>
+        <main className="app-main">
+          <header className="app-toolbar">
+            <span className="toolbar-view">{screen.active ? currentView : "Workspace access"}</span>
+            <div className="toolbar-actions">
+              {demo && <span className="demo-tag" title="Uses sample data and simulated identity, email, and AI">Local demo</span>}
+              {screen.active && <button className="primary" onClick={() => openView("Tickets")}>New Ticket</button>}
+            </div>
+          </header>
+          <div className="app-content workspace-content">
+            {error && <p className="alert" role="alert">{error}</p>}
+            {invitation && (
+              <section className="panel" aria-label="Workspace invitation">
+                <h2>Workspace invitation</h2>
+                <div className="form-row">
+                  <button className="primary" disabled={busy} onClick={() => void acceptInvitation()}>Accept invitation</button>
+                  <button className="secondary" disabled={busy} onClick={clearInvitation}>Dismiss</button>
+                </div>
+              </section>
+            )}
+            <section className="current" aria-label="Current Workspace">
+              <div><span className="muted">{screen.active ? "Active Workspace" : "SupportFlow Workspace"}</span>
+                <h1>{screen.active?.name ?? "Choose a Workspace"}</h1></div>
+              {screen.active && <p className="role">{roles[screen.active.role]}</p>}
+              {!screen.active && screen.workspaces.length > 0 && <p className="muted">Select a Workspace from the sidebar to open it.</p>}
+            </section>
+            {(createOpen || (!screen.active && !screen.workspaces.length)) && workspaceForm}
+            {screen.active && (
+              <WorkspaceScope.Provider key={screen.active.id} value={screen.active.id}>
+                {currentView === "Overview" && (
+                  <InsightsPanel owner={false} onOpenTicket={id => openView("Tickets", id)} onSeeTickets={() => openView("Tickets")} />
+                )}
+                {currentView === "Tickets" && <TicketDesk selectedId={selectedTicket} />}
+                {currentView === "Team" && <TeamPanel workspace={screen.active} onChange={async () => setScreen(await loadScreen())} />}
+                {currentView === "Audit history" && <InsightsPanel owner auditOnly />}
+              </WorkspaceScope.Provider>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <>
       <header className="topbar">
         <a className="brand" href="/" aria-label="SupportFlow home">
-          <span className="brand-mark" aria-hidden="true">S</span> SupportFlow
+          <span className="brand-mark" aria-hidden="true">SF</span> SupportFlow
         </a>
-        {screen.type === "signed-in" && (
-          <div className="account">
-            <span>Signed in as {screen.user.displayName}</span>
-            <button className="quiet" disabled={busy} onClick={() => void change("/auth/logout", "Could not sign out.")}>
-              Sign out
-            </button>
-          </div>
-        )}
       </header>
       <main>
-        {process.env.NEXT_PUBLIC_SUPPORTFLOW_DEMO === "1" && (
+        {demo && (
           <div className="demo-banner">Local demo · Sample Tickets and simulated identity, email, and AI</div>
         )}
         {error && <p className="alert" role="alert">{error}</p>}
@@ -134,62 +237,6 @@ export default function WorkspacePage() {
             <p>{invitation ? "Sign in with the email address that was invited." : "Sign in to create a Workspace or open one you already belong to."}</p>
             <a className="primary" href={api + "/auth/login"}>Sign in</a>
           </section>
-        )}
-        {screen.type === "signed-in" && (
-          <div className="workspace-layout">
-            <aside className="panel" aria-labelledby="workspaces-heading">
-              <h2 id="workspaces-heading">Your Workspaces</h2>
-              {screen.workspaces.length === 0 && <p className="muted">No Workspaces yet.</p>}
-              <ul className="workspace-list">
-                {screen.workspaces.map(workspace => (
-                  <li key={workspace.id}>
-                    <button
-                      aria-current={workspace.id === screen.active?.id ? "true" : undefined}
-                      disabled={busy || workspace.id === screen.active?.id}
-                      onClick={() => void change("/workspaces/current", "Could not open that Workspace.", { id: workspace.id })}
-                    >
-                      <span>{workspace.name}</span>
-                      <span aria-hidden="true">›</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </aside>
-            <div className="workspace-content">
-              {invitation && (
-                <section className="panel" aria-label="Workspace invitation">
-                  <h2>Workspace invitation</h2>
-                  <div className="form-row">
-                    <button className="primary" disabled={busy} onClick={() => void acceptInvitation()}>Accept invitation</button>
-                    <button className="secondary" disabled={busy} onClick={clearInvitation}>Dismiss</button>
-                  </div>
-                </section>
-              )}
-              <section className="panel current" aria-label="Current Workspace">
-                <span className="muted">{screen.active ? "Active Workspace" : "Workspace access"}</span>
-                <h1>{screen.active?.name ?? "Choose a Workspace"}</h1>
-                {screen.active
-                  ? <p className="role">{roles[screen.active.role]}</p>
-                  : <p className="muted">Open a Workspace from your list or create one below.</p>}
-              </section>
-              {screen.active && <TicketDesk key={"tickets-" + screen.active.id} />}
-              {screen.active && <InsightsPanel key={"insights-" + screen.active.id} owner={screen.active.role === "OWNER"} />}
-              <section className="panel" aria-labelledby="create-heading">
-                <h2 id="create-heading">Create a Workspace</h2>
-                <form onSubmit={createWorkspace}>
-                  <label htmlFor="workspace-name">Workspace name</label>
-                  <div className="form-row">
-                    <input id="workspace-name" value={name} onChange={event => setName(event.target.value)}
-                      maxLength={80} required disabled={busy} />
-                    <button className="primary" type="submit" disabled={busy}>Create Workspace</button>
-                  </div>
-                </form>
-              </section>
-              {screen.active && screen.active.role !== "AGENT" && (
-                <TeamPanel key={"team-" + screen.active.id} workspace={screen.active} onChange={async () => setScreen(await loadScreen())} />
-              )}
-            </div>
-          </div>
         )}
       </main>
     </>

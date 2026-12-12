@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { jsonRequest, requestApi, roles, type Role, type Workspace } from "./api-client";
+import { jsonRequest, useWorkspaceApi, roles, type Role, type Workspace } from "./api-client";
 
 type Member = { userId: string; role: Role; user: { displayName: string; verifiedEmail: string | null } };
 
 export function TeamPanel({ workspace, onChange }: { workspace: Workspace; onChange: () => Promise<void> }) {
+  const requestApi = useWorkspaceApi();
   const [members, setMembers] = useState<Member[]>([]);
   const [name, setName] = useState(workspace.name);
   const [email, setEmail] = useState("");
@@ -20,7 +21,7 @@ export function TeamPanel({ workspace, onChange }: { workspace: Workspace; onCha
       if (!controller.signal.aborted) setError(failure.message);
     });
     return () => controller.abort();
-  }, []);
+  }, [requestApi]);
 
   async function change(path: string, request: RequestInit, outcome: string, refreshWorkspace = false) {
     setBusy(true);

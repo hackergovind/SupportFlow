@@ -1,3 +1,5 @@
+import { createContext, useCallback, useContext } from "react";
+
 export const api = "/api/v1";
 export const roles = { OWNER: "Owner", ADMIN: "Admin", AGENT: "Agent" } as const;
 export type Role = keyof typeof roles;
@@ -14,4 +16,14 @@ export async function requestApi<T>(path: string, options?: RequestInit): Promis
 
 export function jsonRequest(method: string, data: object): RequestInit {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) };
+}
+export const WorkspaceScope = createContext("");
+
+export function useWorkspaceApi() {
+  const workspace = useContext(WorkspaceScope);
+  return useCallback(<T,>(path: string, options?: RequestInit) => {
+    const headers = new Headers(options?.headers);
+    headers.set("x-supportflow-workspace", workspace);
+    return requestApi<T>(path, { ...options, headers });
+  }, [workspace]);
 }

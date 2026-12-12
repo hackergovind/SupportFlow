@@ -111,6 +111,9 @@ const server = createServer(async (request, response) => {
     await new Promise(resolve => setTimeout(resolve, draft ? 100 : 500));
     const run = (analyses.get(context.subject) ?? 0) + 1;
     if (!draft) analyses.set(context.subject, run);
+    if (!draft && context.subject.startsWith("Needs retry") && run === 3) {
+      return json(response, { error: "unavailable" }, 503);
+    }
     const result = draft
       ? { body: "Thanks for reporting this. We’ll review the issue and follow up." }
       : {

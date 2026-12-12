@@ -1,10 +1,10 @@
 import {
   BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Inject,
-  Injectable, NotFoundException, Post, Req,
+  Injectable, NotFoundException, Post, Req, UseGuards,
 } from "@nestjs/common";
 import type { Request } from "express";
 import { Database } from "./database.js";
-import { requireSameOrigin, Sessions } from "./sessions.js";
+import { SessionGuard, Sessions } from "./sessions.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export type StaffSession = Awaited<ReturnType<Sessions["require"]>>;
@@ -72,6 +72,7 @@ export class Workspaces {
 }
 
 @Controller("workspaces")
+@UseGuards(SessionGuard)
 export class WorkspacesController {
   constructor(
     @Inject(Workspaces) private readonly workspaces: Workspaces,
@@ -90,7 +91,6 @@ export class WorkspacesController {
 
   @Post()
   async create(@Req() request: Request, @Body() body: { name?: unknown } | undefined) {
-    requireSameOrigin(request);
     const session = await this.sessions.require(request);
     return this.workspaces.create(session, workspaceName(body?.name));
   }
@@ -98,7 +98,6 @@ export class WorkspacesController {
   @Post("current")
   @HttpCode(200)
   async select(@Req() request: Request, @Body() body: { id?: unknown } | undefined) {
-    requireSameOrigin(request);
     const session = await this.sessions.require(request);
     return this.workspaces.select(session, workspaceRecordId(body?.id));
   }

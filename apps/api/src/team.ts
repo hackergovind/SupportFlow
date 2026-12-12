@@ -1,13 +1,13 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get,
-  HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Req, ServiceUnavailableException,
+  HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Req, ServiceUnavailableException, UseGuards,
 } from "@nestjs/common";
 import type { Request } from "express";
 import { recordActivity } from "./audit.js";
 import { webOrigin } from "./config.js";
 import { Database } from "./database.js";
 import { Prisma } from "./generated/prisma/client.js";
-import { digest, opaqueToken, requireSameOrigin, Sessions } from "./sessions.js";
+import { digest, opaqueToken, SessionGuard, Sessions } from "./sessions.js";
 import { Workspaces, workspaceName, workspaceRecordId, type StaffSession } from "./workspaces.js";
 
 function requireManager(role: string) {
@@ -120,8 +120,9 @@ export class Team {
         const membership = await tx.membership.findUnique({
           where: { userId_workspaceId: { userId: session.userId, workspaceId: workspace.id } },
         });
-        requireManager(membership?.role ?? "");
-        return operation(tx, workspace.id, membership!.role);
+        if (!membership) throw new ForbiddenException("Workspace Membership is required.");
+        requireManager(membership.role);
+        return operation(tx, workspace.id, membership.role);
       }, { isolationLevel: "Serializable" });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") {
@@ -147,7 +148,12 @@ export class Team {
       if (role) await tx.membership.update({ where, data: { role } });
       else {
         await tx.membership.delete({ where });
-        await tx.ticket.updateMany({ where: { workspaceId, assigneeId: userId }, data: { assigneeId: null } });
+        const unassigned = await tx.ticket.updateManyAndReturn({
+          where: { workspaceId, assigneeId: userId }, data: { assigneeId: null }, select: { id: true },
+        });
+        for (const ticket of unassigned) {
+          await recordActivity(tx, session, workspaceId, "ASSIGNMENT_CHANGED", ticket.id, "Unassigned after Membership was revoked");
+        }
         await tx.notification.deleteMany({ where: { workspaceId, userId } });
       }
       await recordActivity(tx, session, workspaceId, role ? "ROLE_CHANGED" : "MEMBERSHIP_REVOKED", userId);
@@ -171,6 +177,7 @@ export class Team {
 }
 
 @Controller("team")
+@UseGuards(SessionGuard)
 export class TeamController {
   constructor(@Inject(Team) private readonly team: Team, @Inject(Sessions) private readonly sessions: Sessions) {}
 
@@ -181,7 +188,6 @@ export class TeamController {
 
   @Post("invitations")
   async invite(@Req() request: Request, @Body() body: { email?: unknown } | undefined) {
-    requireSameOrigin(request);
     const session = await this.sessions.require(request);
     const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException("Enter a valid email address.");
@@ -191,7 +197,6 @@ export class TeamController {
   @Post("invitations/accept")
   @HttpCode(200)
   async accept(@Req() request: Request, @Body() body: { token?: unknown } | undefined) {
-    requireSameOrigin(request);
     const session = await this.sessions.require(request);
     if (typeof body?.token !== "string" || !/^[\w-]{43}$/.test(body.token)) throw new BadRequestException("This invitation is invalid.");
     return this.team.accept(session, body.token);
@@ -199,14 +204,12 @@ export class TeamController {
 
   @Patch("settings")
   async rename(@Req() request: Request, @Body() body: { name?: unknown } | undefined) {
-    requireSameOrigin(request);
     return this.team.rename(await this.sessions.require(request), workspaceName(body?.name));
   }
 
   @Patch("members/:id")
   @HttpCode(204)
   async update(@Req() request: Request, @Param("id") id: string, @Body() body: { role?: unknown } | undefined) {
-    requireSameOrigin(request);
     const session = await this.sessions.require(request);
     if (body?.role !== "ADMIN" && body?.role !== "AGENT") throw new BadRequestException("Choose an editable role.");
     await this.team.updateMember(session, workspaceRecordId(id), body.role);
@@ -215,14 +218,12 @@ export class TeamController {
   @Delete("members/:id")
   @HttpCode(204)
   async revoke(@Req() request: Request, @Param("id") id: string) {
-    requireSameOrigin(request);
     await this.team.updateMember(await this.sessions.require(request), workspaceRecordId(id), null);
   }
 
   @Post("ownership")
   @HttpCode(204)
   async transfer(@Req() request: Request, @Body() body: { userId?: unknown } | undefined) {
-    requireSameOrigin(request);
     await this.team.transfer(await this.sessions.require(request), workspaceRecordId(body?.userId));
   }
 }

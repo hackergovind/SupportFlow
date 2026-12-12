@@ -1,25 +1,23 @@
-import { Controller, ForbiddenException, Get, Inject, Param, Req } from "@nestjs/common";
+import { BadRequestException, Controller, ForbiddenException, Get, Inject, Injectable, Param, Query, Req, UseGuards } from "@nestjs/common";
 import type { Request } from "express";
 import { Database } from "./database.js";
 import { Prisma, type Category } from "./generated/prisma/client.js";
-import { Sessions } from "./sessions.js";
+import { SessionGuard, Sessions } from "./sessions.js";
 import { Tickets } from "./tickets.js";
-import { Workspaces, workspaceRecordId } from "./workspaces.js";
+import { Workspaces, workspaceRecordId, type StaffSession } from "./workspaces.js";
 
 const activeStatuses = ["OPEN", "IN_PROGRESS", "WAITING_ON_CUSTOMER"] as const;
 
-@Controller()
-export class InsightsController {
+@Injectable()
+export class Insights {
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(Workspaces) private readonly workspaces: Workspaces,
-    @Inject(Sessions) private readonly sessions: Sessions,
     @Inject(Tickets) private readonly tickets: Tickets,
   ) {}
 
-  @Get("tickets/:id/similar")
-  async similar(@Req() request: Request, @Param("id") id: string) {
-    const ticket = await this.tickets.scopedTicket(await this.sessions.require(request), workspaceRecordId(id));
+  async similar(session: StaffSession, id: string) {
+    const ticket = await this.tickets.scopedTicket(session, id);
     const content = ticket.subject + " " + ticket.description;
     return this.db.$queryRaw<{ id: string; subject: string }[]>`
       WITH terms AS (
@@ -36,9 +34,8 @@ export class InsightsController {
     `;
   }
 
-  @Get("dashboard")
-  async dashboard(@Req() request: Request) {
-    const { id: workspaceId } = await this.workspaces.current(await this.sessions.require(request));
+  async dashboard(session: StaffSession) {
+    const { id: workspaceId } = await this.workspaces.current(session);
     const now = new Date();
     const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 29));
     const active = { workspaceId, status: { in: [...activeStatuses] } };
@@ -67,13 +64,40 @@ export class InsightsController {
     return { total, open, urgentOrHigh, workload, trend, from: start.toISOString().slice(0, 10), through: now.toISOString().slice(0, 10) };
   }
 
-  @Get("audit")
-  async audit(@Req() request: Request) {
-    const workspace = await this.workspaces.current(await this.sessions.require(request));
+  async audit(session: StaffSession, after?: string) {
+    const workspace = await this.workspaces.current(session);
     if (workspace.role !== "OWNER") throw new ForbiddenException("Only the Workspace Owner can view Audit history.");
-    return this.db.auditEvent.findMany({
-      where: { workspaceId: workspace.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 100,
+    const cursor = after ? await this.db.auditEvent.findFirst({
+      where: { id: after, workspaceId: workspace.id }, select: { id: true },
+    }) : null;
+    if (after && !cursor) throw new BadRequestException("This Audit history page is no longer available.");
+    const items = await this.db.auditEvent.findMany({
+      where: { workspaceId: workspace.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 101,
       select: { id: true, actorName: true, action: true, recordId: true, detail: true, createdAt: true },
+      ...(cursor ? { cursor, skip: 1 } : {}),
     });
+    const page = items.slice(0, 100);
+    return { items: page, next: items.length > page.length ? page[page.length - 1].id : null };
+  }
+}
+
+@Controller()
+@UseGuards(SessionGuard)
+export class InsightsController {
+  constructor(@Inject(Insights) private readonly insights: Insights, @Inject(Sessions) private readonly sessions: Sessions) {}
+
+  @Get("tickets/:id/similar")
+  async similar(@Req() request: Request, @Param("id") id: string) {
+    return this.insights.similar(await this.sessions.require(request), workspaceRecordId(id));
+  }
+
+  @Get("dashboard")
+  async dashboard(@Req() request: Request) {
+    return this.insights.dashboard(await this.sessions.require(request));
+  }
+
+  @Get("audit")
+  async audit(@Req() request: Request, @Query("after") after: unknown) {
+    return this.insights.audit(await this.sessions.require(request), after ? workspaceRecordId(after) : undefined);
   }
 }

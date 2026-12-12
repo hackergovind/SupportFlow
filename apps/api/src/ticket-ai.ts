@@ -1,21 +1,24 @@
 import { randomUUID } from "node:crypto";
 import {
   Body, ConflictException, Controller, Get, HttpCode, HttpException, Inject, Injectable, Logger,
-  NotFoundException, Param, Post, Req, ServiceUnavailableException, type OnModuleDestroy, type OnModuleInit,
+  NotFoundException, Param, Post, Req, ServiceUnavailableException, UseGuards, type OnModuleDestroy, type OnModuleInit,
 } from "@nestjs/common";
 import type { Request } from "express";
 import { analysisPromptVersion, AiProvider } from "./ai-provider.js";
-import { recordActivity } from "./audit.js";
 import { Database } from "./database.js";
 import { Prisma } from "./generated/prisma/client.js";
-import { requireSameOrigin, Sessions } from "./sessions.js";
+import { limitRoute } from "./rate-limit.js";
+import { SessionGuard, Sessions } from "./sessions.js";
 import { textField, Tickets } from "./tickets.js";
 import { workspaceRecordId, type StaffSession } from "./workspaces.js";
 
 const maxAttemptsPerTicket = 3;
 const analysisFields = {
-  id: true, status: true, model: true, promptVersion: true, result: true, failure: true, createdAt: true, completedAt: true,
+  id: true, status: true, provider: true, model: true, promptVersion: true, result: true, failure: true, createdAt: true, completedAt: true,
 } as const;
+function canRetryAnalysis(attempts: { status: string }[]) {
+  return attempts.length < maxAttemptsPerTicket && ["FAILED", "COMPLETED"].includes(attempts[0]?.status ?? "");
+}
 
 @Injectable()
 export class TicketAi implements OnModuleInit, OnModuleDestroy {
@@ -67,7 +70,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
       const leaseKey = randomUUID();
       const claimed = await this.db.analysis.updateMany({
         where: { id: analysis.id, ...eligible },
-        data: { status: "RUNNING", leaseKey, leaseUntil: new Date(Date.now() + 120_000), model: this.provider.model },
+        data: { status: "RUNNING", leaseKey, leaseUntil: new Date(Date.now() + 120_000), provider: this.provider.name, model: this.provider.model },
       });
       if (!claimed.count) return;
       const where = { id: analysis.id, leaseKey };
@@ -100,7 +103,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
       this.db.replyDraft.findFirst({ where: { ...where, status: "DRAFT" }, orderBy, select: { id: true, body: true } }),
     ]);
     const latest = attempts[0] ?? null;
-    return { latest, latestSuccess, draft, canRetry: latest?.status === "FAILED" && attempts.length < maxAttemptsPerTicket };
+    return { latest, latestSuccess, draft, attempts, canRetry: canRetryAnalysis(attempts) };
   }
 
   async retry(session: StaffSession, id: string) {
@@ -109,8 +112,8 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
       await this.db.$transaction(async tx => {
         const where = { workspaceId: ticket.workspaceId, ticketId: id };
         const attempts = await tx.analysis.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: maxAttemptsPerTicket });
-        if (attempts[0]?.status !== "FAILED" || attempts.length >= maxAttemptsPerTicket) {
-          throw new ConflictException("Retry is available for failed analyses with attempts remaining.");
+        if (!canRetryAnalysis(attempts)) {
+          throw new ConflictException("Analysis can run again after the current attempt finishes, while attempts remain.");
         }
         await tx.analysis.create({ data: { ...where, promptVersion: analysisPromptVersion } });
       }, { isolationLevel: "Serializable" });
@@ -132,7 +135,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
       body = await this.provider.draft({
         subject: ticket.subject, description: ticket.description,
         replies: approvedReplies.reverse().map(reply => reply.body.slice(0, 750)),
-      });
+      }, ticket.category);
     } catch {
       throw new ServiceUnavailableException("A reply draft could not be generated. You can still record a reply manually.");
     }
@@ -149,12 +152,8 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
         if (previous?.status === "APPROVED" && previous.messageId) return { id: previous.messageId };
         throw new NotFoundException("This reply draft is no longer available.");
       }
-      const { id } = await tx.message.create({
-        data: { workspaceId: ticket.workspaceId, ticketId, visibility: "REPLY", body, authorName: session.user.displayName },
-        select: { id: true },
-      });
+      const { id } = await this.tickets.recordMessage(tx, session, ticket.workspaceId, ticketId, "REPLY", body);
       await tx.replyDraft.update({ where, data: { messageId: id } });
-      await recordActivity(tx, session, ticket.workspaceId, "REPLY_RECORDED", ticketId);
       return { id };
     });
   }
@@ -169,6 +168,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
 }
 
 @Controller("tickets/:id")
+@UseGuards(SessionGuard)
 export class TicketAiController {
   constructor(@Inject(TicketAi) private readonly ai: TicketAi, @Inject(Sessions) private readonly sessions: Sessions) {}
 
@@ -180,27 +180,27 @@ export class TicketAiController {
   @Post("analysis/retry")
   @HttpCode(204)
   async retry(@Req() request: Request, @Param("id") id: string) {
-    requireSameOrigin(request);
-    await this.ai.retry(await this.sessions.require(request), workspaceRecordId(id));
+    const session = await this.sessions.require(request);
+    limitRoute("ai:" + session.userId, 30);
+    await this.ai.retry(session, workspaceRecordId(id));
   }
 
   @Post("drafts")
   async draft(@Req() request: Request, @Param("id") id: string) {
-    requireSameOrigin(request);
-    return this.ai.draft(await this.sessions.require(request), workspaceRecordId(id));
+    const session = await this.sessions.require(request);
+    limitRoute("ai:" + session.userId, 30);
+    return this.ai.draft(session, workspaceRecordId(id));
   }
 
   @Post("drafts/:draftId/approve")
   @HttpCode(200)
   async approve(@Req() request: Request, @Param("id") id: string, @Param("draftId") draftId: string, @Body() body: { body?: unknown } | undefined) {
-    requireSameOrigin(request);
     return this.ai.approve(await this.sessions.require(request), workspaceRecordId(id), workspaceRecordId(draftId), textField(body?.body, "Reply", 6000));
   }
 
   @Post("drafts/:draftId/discard")
   @HttpCode(204)
   async discard(@Req() request: Request, @Param("id") id: string, @Param("draftId") draftId: string) {
-    requireSameOrigin(request);
     await this.ai.discard(await this.sessions.require(request), workspaceRecordId(id), workspaceRecordId(draftId));
   }
 }
