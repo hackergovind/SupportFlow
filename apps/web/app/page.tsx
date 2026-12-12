@@ -43,6 +43,7 @@ export default function WorkspacePage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState("");
   const demo = process.env.NEXT_PUBLIC_SUPPORTFLOW_DEMO === "1";
+  const liveAutomation = process.env.NEXT_PUBLIC_SUPPORTFLOW_LIVE_AUTOMATION === "1";
 
   useEffect(() => {
     let current = true;
@@ -173,7 +174,9 @@ export default function WorkspacePage() {
           <header className="app-toolbar">
             <span className="toolbar-view">{screen.active ? currentView : "Workspace access"}</span>
             <div className="toolbar-actions">
-              {demo && <span className="demo-tag" title="Uses sample data and simulated identity, email, and AI">Local demo</span>}
+              {demo && <span className="demo-tag" title={liveAutomation
+                ? "Sample data and simulated identity; Gemini, NVIDIA, and customer email are live"
+                : "Uses sample data and simulated identity, email, and AI"}>{liveAutomation ? "Local demo · live AI and email" : "Local demo"}</span>}
               {screen.active && <button className="primary" onClick={() => openView("Tickets")}>New Ticket</button>}
             </div>
           </header>
@@ -220,7 +223,9 @@ export default function WorkspacePage() {
       </header>
       <main>
         {demo && (
-          <div className="demo-banner">Local demo · Sample Tickets and simulated identity, email, and AI</div>
+          <div className="demo-banner">{liveAutomation
+            ? "Local demo · Sample Tickets and simulated identity; live AI, Gmail intake, and customer email"
+            : "Local demo · Sample Tickets and simulated identity, email, and AI"}</div>
         )}
         {error && <p className="alert" role="alert">{error}</p>}
         {screen.type === "loading" && <p className="status" role="status">Loading SupportFlow…</p>}

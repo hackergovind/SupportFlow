@@ -6,6 +6,10 @@ Give each environment its own database, identity client, email credentials, and 
 
 Before a release, run the browser suite against a disposable database. In the staging environment, verify sign-in with the staging identity provider, send a Workspace invitation to a test account, and check that analysis and drafts work through the configured model. Check the staff demo from intake through recorded reply and confirm a separate Workspace sees only its own records. Label any seeded data and distinguish simulated services in the demo.
 
+For automatic triage, configure a Gemini Decisions key and a separate chat completion provider for customer replies. Verify the customer email address before relying on automatic delivery. Review the automation status and audit trail for classification, assignment, email acceptance, and closure. When a Gmail SMTP attempt has an uncertain outcome, check the sender's mailbox before any manual resend. Keep team membership current: automatic assignment considers active Workspace memberships and balances open Ticket counts; it does not infer who is online.
+
+Gmail intake is opt-in through `INBOUND_EMAIL_ENABLED=1` and a single configured Workspace. Monitor the `SupportFlow` label for unread mail and the `SupportFlow/Processed` label for imported mail. The worker creates the labels, but Gmail filters or manual labeling decide which messages enter the queue. Do not label personal or unrelated mail for intake. Message-ID and IMAP UID metadata are retained for deduplication; attachments are excluded from the Ticket body. Oversized mail remains unread for manual handling.
+
 ## Backup and restore
 
 Enable managed PostgreSQL backups and document who can restore them. Rehearse recovery in a separate database with access limited to the operator. Use `pg_dump --format=custom` and `pg_restore --exit-on-error` if practicing with the PostgreSQL CLI. Restore into an empty database and confirm migrations, a Workspace, its Customers and Tickets, and related history before declaring the restore usable. Keep the restore database separate from production services.

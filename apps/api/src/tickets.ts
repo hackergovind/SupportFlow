@@ -32,10 +32,17 @@ export function pickValue<T extends string>(values: Record<string, T>, value: un
 
 const rowFields = {
   id: true, subject: true, status: true, category: true, priority: true, assigneeId: true,
-  createdAt: true, customer: { select: { id: true, name: true } },
+  createdAt: true, customer: { select: { id: true, name: true, email: true } },
 } as const;
 type TicketInput = { subject: string; description: string; category: Category; priority: Priority };
-type NewTicket = TicketInput & ({ customerId: string } | { customerName: string });
+type NewTicket = TicketInput & { customerEmail?: string } & ({ customerId: string } | { customerName: string });
+
+function customerEmail(value: unknown) {
+  if (value === undefined || value === "") return undefined;
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException("Enter a valid Customer email.");
+  return email;
+}
 
 function ticketFields(body: Record<string, unknown>) {
   return {
@@ -48,9 +55,10 @@ function ticketFields(body: Record<string, unknown>) {
 
 function newTicket(body: Record<string, unknown>): NewTicket {
   const { subject, description, category, priority } = ticketFields(body);
-  if (!subject || !description || !category || !priority) throw new BadRequestException("Subject, description, category, and priority are required.");
+  if (!subject || !description) throw new BadRequestException("Subject and description are required.");
   return {
-    subject, description, category, priority,
+    subject, description, category: category ?? "GENERAL", priority: priority ?? "MEDIUM",
+    customerEmail: customerEmail(body.customerEmail),
     ...(body.customerId
       ? { customerId: workspaceRecordId(body.customerId) }
       : { customerName: textField(body.customerName, "Customer name", 120) }),
@@ -63,16 +71,20 @@ export class Tickets {
 
   async create(session: StaffSession, input: NewTicket) {
     const { id: workspaceId } = await this.workspaces.current(session);
-    const { subject, description, category, priority } = input;
+    const { subject, description, category, priority, customerEmail: email } = input;
     return this.db.$transaction(async tx => {
-      const customer = "customerId" in input
+      let customer = "customerId" in input
         ? await tx.customer.findUnique({ where: { workspaceId_id: { workspaceId, id: input.customerId } } })
-        : await tx.customer.create({ data: { workspaceId, name: input.customerName } });
+        : await tx.customer.create({ data: { workspaceId, name: input.customerName, email } });
       if (!customer) throw new NotFoundException("Customer not found in this Workspace.");
+      if ("customerId" in input && email && email !== customer.email) {
+        customer = await tx.customer.update({ where: { workspaceId_id: { workspaceId, id: customer.id } }, data: { email } });
+      }
       return tx.ticket.create({
         data: {
           workspaceId, customerId: customer.id, subject, description, category, priority,
           analyses: { create: { promptVersion: analysisPromptVersion } },
+          automation: { create: {} },
         },
         select: rowFields,
       });
@@ -122,7 +134,7 @@ export class Tickets {
     const [messages, activity] = await Promise.all([
       this.db.message.findMany({ where: { workspaceId, ticketId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
       this.db.auditEvent.findMany({
-        where: { workspaceId, recordId: id, action: { in: ["STATUS_CHANGED", "ASSIGNMENT_CHANGED", "REPLY_RECORDED"] } },
+        where: { workspaceId, recordId: id, action: { in: ["STATUS_CHANGED", "ASSIGNMENT_CHANGED", "REPLY_RECORDED", "REPLY_SENT", "AI_CLASSIFIED", "EMAIL_INGESTED"] } },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         select: { id: true, actorName: true, action: true, detail: true, createdAt: true },
       }),
@@ -243,7 +255,7 @@ export class WorkspaceDataController {
   @Get("customers")
   async customers(@Req() request: Request) {
     const { id: workspaceId } = await this.workspaces.current(await this.sessions.require(request));
-    return this.db.customer.findMany({ where: { workspaceId }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+    return this.db.customer.findMany({ where: { workspaceId }, select: { id: true, name: true, email: true }, orderBy: { name: "asc" } });
   }
 
   @Get("assignees")

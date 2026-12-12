@@ -68,6 +68,7 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
       </div>
       <p className="preserve-lines">{ticket.description}</p>
       <p className="muted">{categories[ticket.category]} · {priorities[ticket.priority]} priority</p>
+      <p className="muted">Customer: {ticket.customer.name}{ticket.customer.email ? " · " + ticket.customer.email : " · no email address"}</p>
       <div className="action-row">
         {ticket.nextStatuses.map(status => (
           <button className="secondary" key={status} disabled={busy} onClick={() => void change("/status", "POST", { status })}>
@@ -133,6 +134,7 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
   const [assignees, setAssignees] = useState<Assignee[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [customerId, setCustomerId] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -207,6 +209,7 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
     }, "Ticket created.")) {
       form.reset();
       setCustomerId("");
+      setCustomerEmail("");
     }
   }
 
@@ -233,7 +236,10 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
 
   return (
     <section className="panel ticket-desk" aria-labelledby="ticket-desk-heading">
-      <h2 id="ticket-desk-heading">Tickets</h2>
+      <div className="section-row"><h2 id="ticket-desk-heading">Tickets</h2>
+        <button className="secondary" disabled={busy} onClick={() => void perform(() => refresh(query))}>Refresh Tickets</button></div>
+      {process.env.NEXT_PUBLIC_SUPPORTFLOW_INBOUND_EMAIL === "1" &&
+        <p className="muted">Gmail intake is active for unread messages labeled SupportFlow.</p>}
       {error && <p className="alert" role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {notifications.length > 0 && (
@@ -249,16 +255,18 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
         <summary>New Ticket</summary>
         <form className="field-stack" onSubmit={create}>
           <label>Ticket subject<input name="subject" required maxLength={160} /></label>
-          <label>Existing Customer<select value={customerId} name="customerId" onChange={event => setCustomerId(event.target.value)}>
+          <label>Existing Customer<select value={customerId} name="customerId" onChange={event => {
+            setCustomerId(event.target.value);
+            setCustomerEmail(customers.find(customer => customer.id === event.target.value)?.email ?? "");
+          }}>
             <option value="">New Customer</option>
             {customers.map(customer => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
           </select></label>
           {!customerId && <label>Customer name<input name="customerName" required maxLength={120} /></label>}
+          <label>Customer email<input name="customerEmail" type="email" required maxLength={254}
+            value={customerEmail} onChange={event => setCustomerEmail(event.target.value)} /></label>
           <label>Ticket description<textarea name="description" rows={3} required maxLength={6000} /></label>
-          <div className="action-row">
-            <label>New Ticket category<select name="category" defaultValue="GENERAL"><Options values={categories} /></select></label>
-            <label>New Ticket priority<select name="priority" defaultValue="MEDIUM"><Options values={priorities} /></select></label>
-          </div>
+          <p className="muted">Gemini classifies category and priority after the Ticket is created.</p>
           <button className="primary" disabled={busy}>Create Ticket</button>
         </form>
       </details>

@@ -9,7 +9,7 @@ export const categories = {
   BILLING: "Billing", TECHNICAL: "Technical", ACCOUNT: "Account", REFUND: "Refund",
   DELIVERY: "Delivery", GENERAL: "General", OTHER: "Other",
 } as const;
-export const priorities = { LOW: "Low", MEDIUM: "Medium", HIGH: "High", URGENT: "Urgent" } as const;
+export const priorities = { LOW: "Low", MEDIUM: "Medium", HIGH: "High", URGENT: "Critical" } as const;
 export const actions: Record<string, string> = {
   INVITATION_ACCEPTED: "Invitation accepted",
   ROLE_CHANGED: "Role changed",
@@ -18,8 +18,11 @@ export const actions: Record<string, string> = {
   STATUS_CHANGED: "Status changed",
   ASSIGNMENT_CHANGED: "Assignment changed",
   REPLY_RECORDED: "Reply recorded",
+  REPLY_SENT: "AI reply emailed",
+  AI_CLASSIFIED: "AI classified Ticket",
+  EMAIL_INGESTED: "Ticket created from Gmail",
 };
-export type Customer = { id: string; name: string };
+export type Customer = { id: string; name: string; email: string | null };
 export type Assignee = { id: string; displayName: string };
 export type TicketRow = {
   id: string;

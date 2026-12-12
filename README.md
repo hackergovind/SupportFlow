@@ -18,7 +18,11 @@ Run `npm run dev:api` and `npm run dev:web` in separate terminals. Open [Support
 
 The browser uses the frontend origin for API requests. The Next.js server forwards those requests to the NestJS API. Set `API_ORIGIN` on the web server if the NestJS API is reachable at a different address. Keep the API behind the frontend or a trusted reverse proxy in deployment.
 
-Set `INVITE_EMAIL_API_KEY` and `INVITE_EMAIL_FROM` for staff invitations through the [Resend email API](https://resend.com/docs/api-reference/emails/send-email). The identity provider must return a verified email claim to accept an invitation. Set `AI_ENDPOINT` to a chat completions endpoint that accepts JSON mode, `AI_MODEL` to the model identifier, and `AI_API_KEY` when required by the provider. The default daily AI allowance is 200 requests per Workspace.
+Set `INVITE_EMAIL_API_KEY` and `INVITE_EMAIL_FROM` for staff invitations through the [Resend email API](https://resend.com/docs/api-reference/emails/send-email). The identity provider must return a verified email claim to accept an invitation. Set `GEMINI_API_KEY` for category and priority decisions through `gemini-decision-1`. Set `AI_ENDPOINT=https://integrate.api.nvidia.com/v1/chat/completions`, `AI_MODEL=nvidia/nemotron-3.5-bolt-e4b`, and `AI_API_KEY` for NVIDIA reply generation. Set `AUTO_REPLY_SMTP_USER`, `AUTO_REPLY_SMTP_PASSWORD`, and `AUTO_REPLY_EMAIL_FROM` to send customer replies through Gmail SMTP, or use `AUTO_REPLY_EMAIL_API_KEY` and `AUTO_REPLY_EMAIL_FROM` for Resend. Keep all credentials in the ignored local `.env` or a deployment secret store. The default daily AI allowance is 200 requests per Workspace.
+
+New Tickets enter an asynchronous automation flow. Gemini classifies category and priority. High and Critical Tickets are assigned to the active Workspace member with the smallest open workload. Low and Medium Tickets receive an automatic customer email and close only when Gemini judges that a factual response can resolve them without checking account, payment, order, or delivery records. Cases that need facts or have low confidence route to a teammate. Email failures leave the Ticket open for review. Gmail SMTP cannot guarantee a unique delivery after a crash, so an uncertain send is held for manual review instead of being retried automatically.
+
+To create Tickets from Gmail, set `INBOUND_EMAIL_ENABLED=1`, `AUTO_REPLY_SMTP_USER`, `AUTO_REPLY_SMTP_PASSWORD`, and `INBOUND_EMAIL_WORKSPACE_ID`. The intake service creates the Gmail labels `SupportFlow` and `SupportFlow/Processed` when needed. Apply the `SupportFlow` label manually or with a Gmail filter to messages that should become Tickets. Only unread mail in that label is read. After a Ticket is created, the original message receives `SupportFlow/Processed` and is marked read. The message UID and mailbox validity are stored so a restarted worker does not create a duplicate Ticket. Attachments and mail over 1 MB are not imported. In the local demo, `INBOUND_EMAIL_WORKSPACE_NAME` can select the seeded Workspace by its exact unique name.
 
 ## Run the local demo
 
@@ -30,7 +34,7 @@ npm run build
 npm run demo
 ```
 
-Open [the local demo](http://127.0.0.1:3301), choose **Sign in**, then **Continue as Avery**. Select **Demo · Northwind Support** to explore the sample Tickets. The demo uses local fixtures for identity, invitations, and AI.
+Open [the local demo](http://127.0.0.1:3301), choose **Sign in**, then **Continue as Avery**. Select **Demo · Northwind Support** to explore the sample Tickets. The demo always uses local identity and invitation fixtures. If `GEMINI_API_KEY` and `AI_*` are present in `apps/api/.env`, it uses those live AI providers. Customer email stays in the local mailbox fixture unless you set `SUPPORTFLOW_LIVE_EMAIL=1` before `npm run demo`; with that flag, creating a Ticket with a real Customer address can send a real email.
 
 See [operations](./docs/operations.md) for staging, backups, and the manual Workspace deletion procedure.
 

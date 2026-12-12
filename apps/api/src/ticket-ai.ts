@@ -6,6 +6,7 @@ import {
 import type { Request } from "express";
 import { analysisPromptVersion, AiProvider } from "./ai-provider.js";
 import { Database } from "./database.js";
+import { GeminiDecisions } from "./gemini-decisions.js";
 import { Prisma } from "./generated/prisma/client.js";
 import { limitRoute } from "./rate-limit.js";
 import { SessionGuard, Sessions } from "./sessions.js";
@@ -30,6 +31,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
     @Inject(Database) private readonly db: Database,
     @Inject(Tickets) private readonly tickets: Tickets,
     @Inject(AiProvider) private readonly provider: AiProvider,
+    @Inject(GeminiDecisions) private readonly gemini: GeminiDecisions,
   ) {}
 
   onModuleInit() {
@@ -41,8 +43,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  private async reserve(workspaceId: string) {
-    if (!this.provider.configured) throw new ServiceUnavailableException("AI is not configured.");
+  async reserve(workspaceId: string) {
     const configuredLimit = Number(process.env.AI_DAILY_WORKSPACE_LIMIT ?? 200);
     const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 200;
     const day = new Date().toISOString().slice(0, 10);
@@ -68,15 +69,18 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
       });
       if (!analysis) return;
       const leaseKey = randomUUID();
+      const fixture = process.env.NODE_ENV === "test" && !this.gemini.configured;
       const claimed = await this.db.analysis.updateMany({
         where: { id: analysis.id, ...eligible },
-        data: { status: "RUNNING", leaseKey, leaseUntil: new Date(Date.now() + 120_000), provider: this.provider.name, model: this.provider.model },
+        data: { status: "RUNNING", leaseKey, leaseUntil: new Date(Date.now() + 120_000),
+          provider: fixture ? this.provider.name : this.gemini.name,
+          model: fixture ? this.provider.model : this.gemini.model },
       });
       if (!claimed.count) return;
       const where = { id: analysis.id, leaseKey };
       try {
         await this.reserve(analysis.workspaceId);
-        const result = await this.provider.analyze(analysis.ticket);
+        const result = fixture ? await this.provider.analyze(analysis.ticket) : await this.gemini.analyze(analysis.ticket);
         await this.db.analysis.updateMany({
           where, data: { status: "COMPLETED", result, completedAt: new Date(), leaseKey: null, leaseUntil: null },
         });
@@ -97,13 +101,15 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
     const ticket = await this.tickets.scopedTicket(session, id);
     const where = { workspaceId: ticket.workspaceId, ticketId: id };
     const orderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
-    const [attempts, latestSuccess, draft] = await Promise.all([
+    const [attempts, latestSuccess, draft, automation] = await Promise.all([
       this.db.analysis.findMany({ where, orderBy, take: maxAttemptsPerTicket, select: analysisFields }),
       this.db.analysis.findFirst({ where: { ...where, status: "COMPLETED" }, orderBy, select: analysisFields }),
       this.db.replyDraft.findFirst({ where: { ...where, status: "DRAFT" }, orderBy, select: { id: true, body: true } }),
+      this.db.ticketAutomation.findUnique({ where: { workspaceId_ticketId: where },
+        select: { state: true, failure: true, attempts: true, updatedAt: true } }),
     ]);
     const latest = attempts[0] ?? null;
-    return { latest, latestSuccess, draft, attempts, canRetry: canRetryAnalysis(attempts) };
+    return { latest, latestSuccess, draft, automation, attempts, canRetry: canRetryAnalysis(attempts) };
   }
 
   async retry(session: StaffSession, id: string) {
@@ -126,6 +132,7 @@ export class TicketAi implements OnModuleInit, OnModuleDestroy {
   async draft(session: StaffSession, id: string) {
     const ticket = await this.tickets.scopedTicket(session, id);
     const scope = { workspaceId: ticket.workspaceId, ticketId: id };
+    if (!this.provider.configured) throw new ServiceUnavailableException("Reply generation is not configured.");
     await this.reserve(ticket.workspaceId);
     const approvedReplies = await this.db.message.findMany({
       where: { ...scope, visibility: "REPLY" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8, select: { body: true },

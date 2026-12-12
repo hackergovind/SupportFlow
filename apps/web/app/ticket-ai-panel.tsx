@@ -9,6 +9,7 @@ type Analysis = {
   latest: { status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED"; failure: string | null } | null;
   latestSuccess: { result: { category: keyof typeof categories; priority: keyof typeof priorities; sentiment: string; summary: string } } | null;
   draft: Draft | null;
+  automation: { state: "PENDING" | "REPLY_READY" | "COMPLETED" | "NEEDS_REVIEW"; failure: string | null } | null;
   attempts: { id: string; status: string; provider: string | null; model: string | null; promptVersion: string; createdAt: string; failure: string | null }[];
   canRetry: boolean;
 };
@@ -35,10 +36,16 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
   }, [path, requestApi]);
 
   useEffect(() => {
-    if (analysis?.latest?.status !== "RUNNING" && analysis?.latest?.status !== "PENDING") return;
+    if (analysis?.latest?.status !== "RUNNING" && analysis?.latest?.status !== "PENDING" &&
+        analysis?.automation?.state !== "PENDING" && analysis?.automation?.state !== "REPLY_READY") return;
     let current = true;
     const timer = setTimeout(() => {
-      requestApi<Analysis>(path + "/analysis").then(next => { if (current) setAnalysis(next); }).catch(() => {
+      requestApi<Analysis>(path + "/analysis").then(next => {
+        if (!current) return;
+        if (analysis?.automation?.state !== next.automation?.state &&
+            ["COMPLETED", "NEEDS_REVIEW"].includes(next.automation?.state ?? "")) void onUpdate();
+        setAnalysis(next);
+      }).catch(() => {
         if (current) setError("Could not refresh Ticket analysis.");
       });
     }, 1000);
@@ -81,14 +88,21 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
             : analysis.latest.status === "COMPLETED" ? "Analysis complete" : "Analysis pending"}
         </p>
       )}
+      {analysis?.automation && (
+        <p className="muted">Automation: {{ PENDING: "classifying and routing", REPLY_READY: "sending customer email",
+          COMPLETED: "finished", NEEDS_REVIEW: "needs team review" }[analysis.automation.state]}
+          {analysis.automation.failure ? " · " + analysis.automation.failure : ""}</p>
+      )}
+      {analysis?.automation?.state === "NEEDS_REVIEW" && (
+        <button className="secondary" disabled={busy} onClick={() => void act(async () => {
+          await requestApi(path + "/automation/retry", { method: "POST" });
+          setAnalysis(await requestApi<Analysis>(path + "/analysis"));
+        })}>Retry automation</button>
+      )}
       {result && (
         <>
           <p>{result.summary}</p>
-          <p>Suggested {categories[result.category]} · {priorities[result.priority]} priority · {result.sentiment}</p>
-          <button className="secondary" disabled={busy} onClick={() => void act(async () => {
-            await requestApi(path, jsonRequest("PATCH", { category: result.category, priority: result.priority }));
-            await onUpdate();
-          }, "Suggestions applied.")}>Apply category and priority</button>
+          <p>Gemini decision: {categories[result.category]} · {priorities[result.priority]} priority</p>
         </>
       )}
       {analysis?.canRetry && (
