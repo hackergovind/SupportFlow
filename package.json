@@ -1,0 +1,19 @@
+{
+  "name": "supportflow",
+  "private": true,
+  "workspaces": ["apps/api", "apps/web"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "db:generate": "npm run db:generate --workspace @supportflow/api",
+    "db:migrate": "npm run db:migrate --workspace @supportflow/api",
+    "dev:api": "npm run dev --workspace @supportflow/api",
+    "dev:web": "npm run dev --workspace @supportflow/web",
+    "build": "npm run build --workspaces",
+    "demo": "node scripts/demo.mjs",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "jose": "^6.1.0"
+  }
+}

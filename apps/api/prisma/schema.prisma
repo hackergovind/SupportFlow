@@ -1,0 +1,250 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  moduleFormat = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  AGENT
+}
+
+model User {
+  id          String       @id @default(uuid()) @db.Uuid
+  issuer      String
+  subject     String
+  displayName String
+  verifiedEmail String?
+  memberships Membership[]
+  sessions    Session[]
+  createdAt   DateTime     @default(now())
+
+  @@unique([issuer, subject])
+}
+
+model Workspace {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String
+  memberships Membership[]
+  sessions    Session[]
+  invitations Invitation[]
+  auditEvents AuditEvent[]
+  customers   Customer[]
+  tickets     Ticket[]
+  notifications Notification[]
+  aiUsage       AiUsage[]
+  createdAt   DateTime     @default(now())
+}
+
+model Membership {
+  userId      String    @db.Uuid
+  workspaceId String    @db.Uuid
+  role        Role
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Session {
+  id                String     @id
+  userId            String     @db.Uuid
+  activeWorkspaceId String?    @db.Uuid
+  expiresAt         DateTime
+  user              User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeWorkspace   Workspace? @relation(fields: [activeWorkspaceId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([activeWorkspaceId])
+}
+
+model OidcAttempt {
+  id        String   @id
+  verifier  String
+  state     String
+  nonce     String
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model Invitation {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  email       String
+  token       String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+model AuditEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  actorId     String    @db.Uuid
+  actorName   String
+  action      String
+  recordId    String    @db.Uuid
+  detail      String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, recordId])
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum Category {
+  BILLING
+  TECHNICAL
+  ACCOUNT
+  REFUND
+  DELIVERY
+  GENERAL
+  OTHER
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum MessageVisibility {
+  REPLY
+  INTERNAL_NOTE
+}
+
+model Customer {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  name        String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  tickets     Ticket[]
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, name])
+}
+
+model Ticket {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String       @db.Uuid
+  customerId  String       @db.Uuid
+  subject     String
+  description String
+  status      TicketStatus @default(OPEN)
+  category    Category
+  priority    Priority
+  assigneeId  String?      @db.Uuid
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer    Customer     @relation(fields: [workspaceId, customerId], references: [workspaceId, id], onDelete: Cascade)
+  messages    Message[]
+  analyses    Analysis[]
+  drafts      ReplyDraft[]
+
+  @@unique([workspaceId, id])
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, status])
+  @@index([workspaceId, assigneeId])
+}
+
+model Message {
+  id          String            @id @default(uuid()) @db.Uuid
+  workspaceId String            @db.Uuid
+  ticketId    String            @db.Uuid
+  authorName  String
+  body        String
+  visibility  MessageVisibility
+  createdAt   DateTime          @default(now())
+  ticket      Ticket            @relation(fields: [workspaceId, ticketId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, ticketId, createdAt])
+}
+
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  userId      String    @db.Uuid
+  ticketId    String    @db.Uuid
+  ticketName  String
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, userId, readAt])
+}
+
+enum AnalysisStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum DraftStatus {
+  DRAFT
+  APPROVED
+  DISCARDED
+}
+
+model Analysis {
+  id            String         @id @default(uuid()) @db.Uuid
+  workspaceId   String         @db.Uuid
+  ticketId      String         @db.Uuid
+  status        AnalysisStatus @default(PENDING)
+  model         String?
+  promptVersion String
+  result        Json?
+  failure       String?
+  leaseKey      String?        @db.Uuid
+  leaseUntil    DateTime?
+  createdAt     DateTime       @default(now())
+  completedAt   DateTime?
+  ticket        Ticket         @relation(fields: [workspaceId, ticketId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, ticketId, createdAt])
+  @@index([status, leaseUntil, createdAt])
+}
+
+model ReplyDraft {
+  id          String      @id @default(uuid()) @db.Uuid
+  workspaceId String      @db.Uuid
+  ticketId    String      @db.Uuid
+  body        String
+  status      DraftStatus @default(DRAFT)
+  messageId   String?     @db.Uuid
+  createdAt   DateTime    @default(now())
+  ticket      Ticket      @relation(fields: [workspaceId, ticketId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, ticketId, createdAt])
+}
+
+model AiUsage {
+  workspaceId String    @db.Uuid
+  day         DateTime  @db.Date
+  requests    Int
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, day])
+}

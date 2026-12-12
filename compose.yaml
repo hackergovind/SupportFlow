@@ -1,0 +1,14 @@
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: supportflow
+      POSTGRES_PASSWORD: local-dev-only
+      POSTGRES_DB: supportflow
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - supportflow-db:/var/lib/postgresql/data
+
+volumes:
+  supportflow-db:
