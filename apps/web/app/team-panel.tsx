@@ -16,11 +16,11 @@ export function TeamPanel({ workspace, onChange }: { workspace: Workspace; onCha
   const [pending, setPending] = useState<{ member: Member; kind: "revoke" | "transfer" } | null>(null);
 
   useEffect(() => {
-    const controller = new AbortController();
-    requestApi<Member[]>("/team/members", { signal: controller.signal }).then(setMembers).catch((failure: Error) => {
-      if (!controller.signal.aborted) setError(failure.message);
+    let current = true;
+    requestApi<Member[]>("/team/members").then(next => { if (current) setMembers(next); }).catch((failure: Error) => {
+      if (current) setError(failure.message);
     });
-    return () => controller.abort();
+    return () => { current = false; };
   }, [requestApi]);
 
   async function change(path: string, request: RequestInit, outcome: string, refreshWorkspace = false) {

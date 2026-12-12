@@ -45,7 +45,7 @@ export default function WorkspacePage() {
   const demo = process.env.NEXT_PUBLIC_SUPPORTFLOW_DEMO === "1";
 
   useEffect(() => {
-    const controller = new AbortController();
+    let current = true;
     const invitationToken = new URLSearchParams(window.location.hash.slice(1)).get("invitation");
     if (invitationToken && /^[\w-]{43}$/.test(invitationToken)) {
       window.sessionStorage.setItem("supportflowInvitation", invitationToken);
@@ -56,10 +56,10 @@ export default function WorkspacePage() {
       setError("Sign-in didn’t complete. Please try again.");
       window.history.replaceState(null, "", window.location.pathname);
     }
-    loadScreen(controller.signal).then(setScreen).catch(() => {
-      if (!controller.signal.aborted) setScreen({ type: "unavailable" });
+    loadScreen().then(next => { if (current) setScreen(next); }).catch(() => {
+      if (current) setScreen({ type: "unavailable" });
     });
-    return () => controller.abort();
+    return () => { current = false; };
   }, []);
 
   async function change(path: string, failure: string, data?: object) {

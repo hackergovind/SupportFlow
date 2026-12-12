@@ -42,9 +42,9 @@ function TicketEditor({ ticket, assignees, busy, change, open, reload }: {
   const [similar, setSimilar] = useState<{ id: string; subject: string }[]>([]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    requestApi<typeof similar>("/tickets/" + ticket.id + "/similar", { signal: controller.signal }).then(setSimilar).catch(() => {});
-    return () => controller.abort();
+    let current = true;
+    requestApi<typeof similar>("/tickets/" + ticket.id + "/similar").then(next => { if (current) setSimilar(next); }).catch(() => {});
+    return () => { current = false; };
   }, [requestApi, ticket.id, ticket.subject, ticket.description]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -138,14 +138,14 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
-  async function refresh(search: string, signal?: AbortSignal) {
-    const params = { signal };
+  async function refresh(search: string, isCurrent: () => boolean = () => true) {
     const [rows, contacts, staff, alerts] = await Promise.all([
-      requestApi<{ items: TicketRow[]; next: string | null }>("/tickets" + search, params),
-      requestApi<Customer[]>("/workspace-data/customers", params),
-      requestApi<Assignee[]>("/workspace-data/assignees", params),
-      requestApi<Notification[]>("/workspace-data/notifications", params),
+      requestApi<{ items: TicketRow[]; next: string | null }>("/tickets" + search),
+      requestApi<Customer[]>("/workspace-data/customers"),
+      requestApi<Assignee[]>("/workspace-data/assignees"),
+      requestApi<Notification[]>("/workspace-data/notifications"),
     ]);
+    if (!isCurrent()) return;
     setTickets(rows.items);
     setNextPage(rows.next);
     setCustomers(contacts);
@@ -154,20 +154,20 @@ export function TicketDesk({ selectedId = "" }: { selectedId?: string }) {
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    refresh("", controller.signal).catch(failure => {
-      if (!controller.signal.aborted) setError(failure.message);
+    let current = true;
+    refresh("", () => current).catch(failure => {
+      if (current) setError(failure.message);
     });
-    return () => controller.abort();
+    return () => { current = false; };
   }, []);
 
   useEffect(() => {
     if (!selectedId) return;
-    const controller = new AbortController();
-    requestApi<Ticket>("/tickets/" + selectedId, { signal: controller.signal }).then(setTicket).catch(failure => {
-      if (!controller.signal.aborted) setError(failure.message);
+    let current = true;
+    requestApi<Ticket>("/tickets/" + selectedId).then(next => { if (current) setTicket(next); }).catch(failure => {
+      if (current) setError(failure.message);
     });
-    return () => controller.abort();
+    return () => { current = false; };
   }, [requestApi, selectedId]);
 
   async function perform(operation: () => Promise<void>, outcome = "") {

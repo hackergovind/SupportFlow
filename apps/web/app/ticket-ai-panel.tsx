@@ -23,25 +23,26 @@ export function TicketAiPanel({ ticketId, onUpdate }: { ticketId: string; onUpda
   const path = "/tickets/" + ticketId;
 
   useEffect(() => {
-    const controller = new AbortController();
-    requestApi<Analysis>(path + "/analysis", { signal: controller.signal }).then(next => {
+    let current = true;
+    requestApi<Analysis>(path + "/analysis").then(next => {
+      if (!current) return;
       setAnalysis(next);
       setDraft(next.draft);
     }).catch(failure => {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load Ticket analysis.");
+      if (current) setError(failure instanceof Error ? failure.message : "Could not load Ticket analysis.");
     });
-    return () => controller.abort();
+    return () => { current = false; };
   }, [path, requestApi]);
 
   useEffect(() => {
     if (analysis?.latest?.status !== "RUNNING" && analysis?.latest?.status !== "PENDING") return;
-    const controller = new AbortController();
+    let current = true;
     const timer = setTimeout(() => {
-      requestApi<Analysis>(path + "/analysis", { signal: controller.signal }).then(setAnalysis).catch(() => {
-        if (!controller.signal.aborted) setError("Could not refresh Ticket analysis.");
+      requestApi<Analysis>(path + "/analysis").then(next => { if (current) setAnalysis(next); }).catch(() => {
+        if (current) setError("Could not refresh Ticket analysis.");
       });
     }, 1000);
-    return () => { clearTimeout(timer); controller.abort(); };
+    return () => { current = false; clearTimeout(timer); };
   }, [analysis, path, requestApi]);
 
   async function act(operation: () => Promise<void>, outcome = "") {

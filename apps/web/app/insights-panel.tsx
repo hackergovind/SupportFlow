@@ -30,30 +30,31 @@ export function InsightsPanel({ owner, auditOnly = false, onOpenTicket, onSeeTic
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState<TicketRow[]>([]);
 
-  async function refresh(signal?: AbortSignal) {
+  async function refresh(isCurrent: () => boolean = () => true) {
     setError("");
     setBusy(true);
     try {
       const [metrics, history, tickets] = await Promise.all([
-        auditOnly ? Promise.resolve(null) : requestApi<Dashboard>("/dashboard", { signal }),
-        owner ? requestApi<AuditPage>("/audit", { signal }) : Promise.resolve({ items: [], next: null }),
-        auditOnly ? Promise.resolve({ items: [] }) : requestApi<{ items: TicketRow[] }>("/tickets", { signal }),
+        auditOnly ? Promise.resolve(null) : requestApi<Dashboard>("/dashboard"),
+        owner ? requestApi<AuditPage>("/audit") : Promise.resolve({ items: [], next: null }),
+        auditOnly ? Promise.resolve({ items: [] }) : requestApi<{ items: TicketRow[] }>("/tickets"),
       ]);
+      if (!isCurrent()) return;
       setDashboard(metrics);
       setAudit(history.items);
       setNextAudit(history.next);
       setRecent(tickets.items.slice(0, 5));
     } catch (failure) {
-      if (!signal?.aborted) setError(failure instanceof Error ? failure.message : "Could not load Workspace metrics.");
+      if (isCurrent()) setError(failure instanceof Error ? failure.message : "Could not load Workspace metrics.");
     } finally {
-      if (!signal?.aborted) setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    void refresh(controller.signal);
-    return () => controller.abort();
+    let current = true;
+    void refresh(() => current);
+    return () => { current = false; };
   }, [owner, auditOnly, requestApi]);
 
   async function moreAudit() {
